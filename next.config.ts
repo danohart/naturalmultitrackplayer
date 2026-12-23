@@ -11,7 +11,20 @@ const nextConfig: NextConfig = {
 // Use require instead of import for next-pwa to avoid type issues
 const withPWA = require("next-pwa")({
   dest: "public",
-  register: true,
+  register: false, // App Router registers explicitly in OfflineIndicator.
+  reloadOnOnline: false,
+  dynamicStartUrl: false,
+  // The mixer reads these parameters in the browser. Never ignore _rsc.
+  ignoreURLParametersMatching: [/^(song|index|setlist)$/],
+  manifestTransforms: [
+    async (entries: { url: string; revision: string | null }[]) => ({
+      manifest: [
+        ...entries,
+        ...["/mixer", "/setlist", "/library"].map(url => ({ url, revision: null })),
+      ],
+      warnings: [],
+    }),
+  ],
   skipWaiting: true,
   disable: process.env.NODE_ENV === "development",
   runtimeCaching: [
@@ -78,17 +91,6 @@ const withPWA = require("next-pwa")({
         expiration: {
           maxEntries: 64,
           maxAgeSeconds: 24 * 60 * 60,
-        },
-      },
-    },
-    {
-      urlPattern: /\.(?:mp3|wav|ogg|m4a)$/i,
-      handler: "CacheFirst",
-      options: {
-        cacheName: "static-audio-assets",
-        expiration: {
-          maxEntries: 32,
-          maxAgeSeconds: 7 * 24 * 60 * 60,
         },
       },
     },

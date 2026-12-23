@@ -64,6 +64,9 @@ export interface CachedTrack {
   songId: number;
   trackFilename: string;
   audioData: ArrayBuffer;
+  // Old installations have no verification fields. Validate those on first use.
+  digest?: string;
+  source?: string;
   cachedAt: string;
 }
 

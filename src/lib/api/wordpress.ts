@@ -1,5 +1,6 @@
 // src/lib/api/wordpress.ts
 
+import { getCachedSongsBySlugs } from '../storage/db';
 import { Song } from '../types';
 
 const WP_BASE_URL = process.env.NEXT_PUBLIC_WP_API_URL || 'http://naturalmusicstore.test';
@@ -13,7 +14,7 @@ const CACHE_DURATION = 24 * 60 * 60 * 1000; // 24 hours
 /**
  * Get cached songs from localStorage
  */
-function getCachedSongs(): Song[] | null {
+function getCachedSongs(allowExpired = false): Song[] | null {
   if (typeof window === 'undefined') return null;
 
   try {
@@ -23,7 +24,7 @@ function getCachedSongs(): Song[] | null {
     if (!cached || !timestamp) return null;
 
     const age = Date.now() - parseInt(timestamp);
-    if (age > CACHE_DURATION) {
+    if (!allowExpired && age > CACHE_DURATION) {
       // Cache expired
       return null;
     }
@@ -106,7 +107,7 @@ export async function fetchAllSongs(): Promise<Song[]> {
  */
 export async function fetchSongBySlug(slug: string): Promise<Song | null> {
   try {
-    const response = await fetch(`${WP_API_ENDPOINT}?slug=${slug}`);
+    const response = await fetch(`${WP_API_ENDPOINT}?slug=${encodeURIComponent(slug)}`, { signal: AbortSignal.timeout(5000) });
     
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`);
@@ -207,4 +208,25 @@ export async function fetchSongsBySlugs(
   }
 
   return { songs, missingSlugs };
+}
+
+
+// Keep playback independent of WordPress and the library cache's 24-hour expiry.
+export async function resolveSetlist(slugs: string[], allowNetwork = true) {
+  const local = await getCachedSongsBySlugs(slugs);
+  if (!local.missingSlugs.length) return local;
+
+  const bySlug = new Map((getCachedSongs(true) ?? []).map(song => [song.slug, song]));
+  for (const song of local.songs) bySlug.set(song.slug, song);
+  const missing = local.missingSlugs.filter(slug => !bySlug.has(slug));
+  if (allowNetwork && navigator.onLine && missing.length) {
+    for (const slug of missing) {
+      const song = await fetchSongBySlug(slug);
+      if (song) bySlug.set(slug, song);
+    }
+  }
+  return {
+    songs: slugs.flatMap(slug => bySlug.get(slug) ?? []),
+    missingSlugs: slugs.filter(slug => !bySlug.has(slug)),
+  };
 }

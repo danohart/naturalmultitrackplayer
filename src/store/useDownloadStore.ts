@@ -58,12 +58,15 @@ export const useDownloadStore = create<DownloadState>((set, get) => ({
     }),
 
   checkCacheStatus: async (songId) => {
-    const cached = await isSongCached(songId);
+    const before = get().cacheStatus[songId];
+    if (before === 'downloading') return;
+    const cached = await isSongCached(songId).catch(() => false);
+    if (before !== get().cacheStatus[songId]) return;
     get().setCacheStatus(songId, cached ? 'cached' : 'not-cached');
   },
 
   checkMultipleCacheStatus: async (songIds) => {
-    // Check cache status for multiple songs in parallel
-    await Promise.all(songIds.map((id) => get().checkCacheStatus(id)));
+    // Avoid pulling the entire service into memory at once.
+    for (const id of songIds) await get().checkCacheStatus(id);
   },
 }));

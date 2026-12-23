@@ -3,36 +3,32 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { Pause, Play, Square } from 'lucide-react';
-import { useSearchParams, useRouter } from 'next/navigation';
-import { fetchSongBySlug, fetchSongsBySlugs } from '@/lib/api/wordpress';
-import { isSongCached, getSetlist, db, validateSetlistCache, getCachedSongBySlug, getCachedSongsBySlugs } from '@/lib/storage/db';
+import { useSearchParams } from 'next/navigation';
+import { resolveSetlist } from '@/lib/api/wordpress';
+import { isSongCached, getSetlist } from '@/lib/storage/db';
 import { getOrCreateQueue, QUEUE_ID } from '@/lib/storage/queue';
 import { getAudioEngine } from '@/lib/audio/engine';
 import { Song, HydratedSetlist } from '@/lib/types';
 import MixerControls from '@/components/mixer/MixerControls';
-import LoadingOverlay from '@/components/ui/LoadingOverlay';
 import QueuePanel from '@/components/mixer/QueuePanel';
 import AddSongsDrawer from '@/components/mixer/AddSongsDrawer';
-import CacheIncompleteError from '@/components/mixer/CacheIncompleteError';
-import { downloadManager } from '@/lib/storage/downloadManager';
+import { useDownloadStore } from '@/store/useDownloadStore';
 
-type LoadingState = 'idle' | 'validating-cache' | 'cache-incomplete' | 'checking-cache' | 'downloading' | 'loading-audio' | 'ready' | 'error';
+type LoadingState = 'idle' | 'checking-cache' | 'loading-audio' | 'ready' | 'error';
 
 export default function MixerContent() {
   const searchParams = useSearchParams();
-  const router = useRouter();
-  const songSlug = searchParams.get('song') || 'what-hes-done';
+  const songSlug = searchParams.get('song');
   const setlistId = searchParams.get('setlist');
-  const setlistIndexParam = searchParams.get('index');
+  const [revision, refresh] = useState(0);
 
   const [song, setSong] = useState<Song | null>(null);
   const [currentSetlist, setCurrentSetlist] = useState<HydratedSetlist | null>(null);
-  const [currentSetlistIndex, setCurrentSetlistIndex] = useState(0);
+  const currentSetlistIndex = currentSetlist?.songs.findIndex(s => s.slug === song?.slug) ?? -1;
+  const downloaded = useDownloadStore(state => song && state.cacheStatus[song.id] === 'cached');
   const [loadingState, setLoadingState] = useState<LoadingState>('checking-cache');
   const [loadingMessage, setLoadingMessage] = useState('Initializing...');
-  const [loadingProgress, setLoadingProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [missingCacheSongIds, setMissingCacheSongIds] = useState<number[]>([]);
 
   const [showAddDrawer, setShowAddDrawer] = useState(false);
 
@@ -44,88 +40,87 @@ export default function MixerContent() {
   const [trackStates, setTrackStates] = useState<Record<string, { volume: number; muted: boolean; solo: boolean }>>({});
 
   useEffect(() => {
-    initializeSong();
-    loadSetlist(); // Load queue by default, or setlist if setlistId provided
-    if (setlistIndexParam !== null) {
-      setCurrentSetlistIndex(parseInt(setlistIndexParam, 10) || 0);
-    }
-  }, [songSlug, setlistId, setlistIndexParam]);
-
-  const loadSetlist = async () => {
-    try {
-      let setlistData;
-
-      if (setlistId) {
-        // Legacy: load specific setlist
-        setlistData = await getSetlist(setlistId);
-      } else {
-        // New default: load global queue
-        setlistData = await getOrCreateQueue();
+    let cancelled = false;
+    async function openSetlist() {
+      const saved = setlistId && await getSetlist(setlistId);
+      const list = saved || await getOrCreateQueue();
+      const result = await resolveSetlist(list.songSlugs, false);
+      if (cancelled) return;
+      setCurrentSetlist({ ...list, ...result });
+      // Missing titles may need the network. Never wait for it to start a local song.
+      if (result.missingSlugs.length && navigator.onLine) {
+        resolveSetlist(list.songSlugs).then(full => {
+          if (!cancelled) setCurrentSetlist({ ...list, ...full });
+        }).catch(() => { /* Keep the available rows. */ });
       }
+      if (revision) return; // Editing a list must not interrupt live audio.
 
-      if (setlistData && setlistData.songSlugs.length > 0) {
-        let songs;
-        let missingSlugs;
-
-        // Check if offline - if so, load from IndexedDB cache
-        const isOnline = navigator.onLine;
-        if (!isOnline) {
-          const cached = await getCachedSongsBySlugs(setlistData.songSlugs);
-          songs = cached.songs;
-          missingSlugs = cached.missingSlugs;
-        } else {
-          // Online: fetch from API (with localStorage fallback)
-          const result = await fetchSongsBySlugs(setlistData.songSlugs);
-          songs = result.songs;
-          missingSlugs = result.missingSlugs;
+      let first = result.songs.find(item => item.slug === songSlug);
+      if (songSlug && !first) first = (await resolveSetlist([songSlug])).songs[0];
+      if (!first) {
+        for (const item of result.songs) {
+          if (await isSongCached(item.id)) {
+            first = item;
+            break;
+          }
         }
-
-        const hydrated: HydratedSetlist = {
-          id: setlistData.id,
-          name: setlistData.name,
-          songs,
-          missingSlugs,
-          created_at: setlistData.created_at,
-          updated_at: setlistData.updated_at,
-        };
-        setCurrentSetlist(hydrated);
-
-        // Preload all setlist songs in the background
-        preloadSetlistSongs(songs);
-      } else if (setlistData) {
-        // Queue exists but is empty
-        const hydrated: HydratedSetlist = {
-          id: setlistData.id,
-          name: setlistData.name,
-          songs: [],
-          missingSlugs: [],
-          created_at: setlistData.created_at,
-          updated_at: setlistData.updated_at,
-        };
-        setCurrentSetlist(hydrated);
       }
-    } catch (err) {
-      console.error('Failed to load setlist:', err);
+      if (cancelled) return;
+      if (first) setSong(first);
+      else setLoadingState('idle');
     }
-  };
 
-  // Preload all songs in the setlist for instant switching
-  const preloadSetlistSongs = async (songs: Song[]) => {
+    openSetlist().catch(() => {
+      if (cancelled) return;
+      setLoadingState('error');
+      setError('Could not open this setlist. Check device storage and reopen the app.');
+    });
+    return () => { cancelled = true; };
+  }, [setlistId, songSlug, revision]);
+
+  useEffect(() => {
+    if (!song) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     const engine = getAudioEngine();
-    for (const s of songs) {
-      // Skip current song (it's already loaded)
-      if (s.slug === songSlug) continue;
 
-      // Check if song is cached in IndexedDB
-      const cached = await isSongCached(s.id);
-      if (cached) {
-        // Preload in background (don't await - fire and forget)
-        engine.preloadSong(s.id, s.tracks).catch((err) => {
-          console.warn(`Failed to preload ${s.song_name}:`, err);
-        });
+    async function prepare(item: Song) {
+      setError(null);
+      setIsStreaming(false);
+      setDuration(0);
+      setLoadingState('checking-cache');
+      setLoadingMessage('Checking download…');
+      setTrackStates(Object.fromEntries(item.tracks.map(track => [
+        track.converted_filename, { volume: 1, muted: false, solo: false },
+      ])));
+      const local = await isSongCached(item.id);
+      if (signal.aborted) return;
+      setLoadingState('loading-audio');
+      setLoadingMessage('Preparing song…');
+      if (local) {
+        await engine.loadSong(item.id, item.tracks, signal);
+      } else {
+        if (!navigator.onLine) throw new Error('Offline');
+        setIsStreaming(true);
+        await engine.loadSongFromUrls(item.id, item.tracks, signal);
+      }
+      if (!signal.aborted) {
+        setDuration(engine.getDuration());
+        setLoadingState('ready');
       }
     }
-  };
+
+    prepare(song).catch(() => {
+      if (signal.aborted) return;
+      setLoadingState('error');
+      setIsStreaming(false);
+      setError('This song could not load. Choose another song or reconnect and download the setlist.');
+    });
+    return () => {
+      controller.abort();
+      engine.stop();
+    };
+  }, [song]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -137,180 +132,6 @@ export default function MixerContent() {
 
     return () => clearInterval(interval);
   }, [isPlaying]);
-
-  const initializeSong = async () => {
-    try {
-      setLoadingState('checking-cache');
-      setLoadingMessage('Loading song metadata...');
-      setLoadingProgress(10);
-
-      let songData: Song | null = null;
-
-      // Try to load from cache first if offline
-      const isOnline = navigator.onLine;
-      if (!isOnline) {
-        const cachedSong = await getCachedSongBySlug(songSlug);
-        if (cachedSong) {
-          songData = JSON.parse(cachedSong.metadata);
-        } else {
-          throw new Error('Song not available offline. Please connect to the internet.');
-        }
-      } else {
-        // Online: fetch from API
-        songData = await fetchSongBySlug(songSlug);
-        if (!songData) {
-          throw new Error('Song not found');
-        }
-      }
-
-      setSong(songData);
-      setLoadingProgress(20);
-
-      if (!songData) return;
-
-      // If we're in a setlist, validate all songs are cached BEFORE proceeding
-      if (currentSetlist) {
-        setLoadingState('validating-cache');
-        setLoadingMessage('Validating offline cache...');
-
-        const songIds = currentSetlist.songs.map((s) => s.id);
-        const validation = await validateSetlistCache(songIds);
-
-        if (!validation.allCached) {
-          // Block playback and show error
-          setLoadingState('cache-incomplete');
-          setError(
-            `Cannot play offline: ${validation.uncachedSongIds.length} song(s) not downloaded. ` +
-              `Download all setlist songs before performing.`
-          );
-
-          // Store missing songs for error UI
-          setMissingCacheSongIds(validation.uncachedSongIds);
-          return; // Stop here - don't load audio
-        }
-      }
-
-      const initialStates: Record<string, { volume: number; muted: boolean; solo: boolean }> = {};
-      songData.tracks.forEach((track) => {
-        initialStates[track.converted_filename] = {
-          volume: 1,
-          muted: false,
-          solo: false,
-        };
-      });
-      setTrackStates(initialStates);
-
-      setLoadingMessage('Checking local cache...');
-      setLoadingProgress(30);
-      const cached = await isSongCached(songData.id);
-
-      if (!cached) {
-        // Check if online
-        const isOnline = navigator.onLine;
-
-        if (!isOnline) {
-          // Block playback - show error
-          setLoadingState('error');
-          setError('Cannot play offline: This song is not downloaded. Connect to the internet to stream or download it first.');
-          setIsStreaming(false);
-          return;
-        } else {
-          // Stream from URLs instead of downloading
-          setIsStreaming(true);
-          await loadAudioEngineFromUrls(songData);
-        }
-      } else {
-        setIsStreaming(false);
-        setLoadingProgress(60);
-        await loadAudioEngine(songData);
-      }
-
-      setLoadingState('ready');
-      setLoadingMessage('Ready to play!');
-      setLoadingProgress(100);
-    } catch (err) {
-      console.error('Initialization error:', err);
-      setError(err instanceof Error ? err.message : 'Failed to initialize');
-      setLoadingState('error');
-    }
-  };
-
-  const downloadSong = async (songData: Song) => {
-    setLoadingState('downloading');
-    setLoadingMessage(`Downloading ${songData.song_name}...`);
-    setLoadingProgress(35);
-
-    const tracks = songData.tracks.map((t) => ({
-      filename: t.converted_filename,
-      url: t.url,
-      size_mb: t.size_mb,
-    }));
-
-    const totalSize = tracks.reduce((sum, t) => sum + t.size_mb, 0);
-
-    // Download all tracks in parallel
-    setLoadingMessage(`Downloading ${tracks.length} tracks...`);
-
-    const downloadPromises = tracks.map(async (track) => {
-      const response = await fetch(track.url);
-      if (!response.ok) {
-        throw new Error(`Failed to download ${track.filename}`);
-      }
-
-      const arrayBuffer = await response.arrayBuffer();
-
-      await db.cachedTracks.put({
-        songId: songData.id,
-        trackFilename: track.filename,
-        audioData: arrayBuffer,
-        cachedAt: new Date().toISOString(),
-      });
-
-      return track.size_mb;
-    });
-
-    await Promise.all(downloadPromises);
-
-    // Save song metadata
-    await db.cachedSongs.put({
-      id: songData.id,
-      slug: songData.slug,
-      song_name: songData.song_name,
-      metadata: JSON.stringify(songData),
-      cached_at: new Date().toISOString(),
-      total_size_mb: totalSize,
-    });
-
-    setLoadingProgress(60);
-  };
-
-  const loadAudioEngine = async (songData: Song) => {
-    setLoadingState('loading-audio');
-    setLoadingMessage('Decoding audio tracks...');
-    setLoadingProgress(70);
-
-    const engine = getAudioEngine();
-    await engine.loadSong(songData.id, songData.tracks);
-
-    const songDuration = engine.getDuration();
-    setDuration(songDuration);
-
-    setLoadingProgress(100);
-  };
-
-  const loadAudioEngineFromUrls = async (songData: Song) => {
-    setLoadingState('loading-audio');
-    setLoadingMessage('Streaming audio tracks...');
-    setLoadingProgress(70);
-
-    const engine = getAudioEngine();
-    await engine.loadSongFromUrls(songData.id, songData.tracks);
-
-    const songDuration = engine.getDuration();
-    setDuration(songDuration);
-
-    setLoadingProgress(100);
-  };
 
   const handlePlay = useCallback(() => {
     const engine = getAudioEngine();
@@ -336,8 +157,8 @@ export default function MixerContent() {
     engine.stop();
     setIsPlaying(false);
     setCurrentTime(0);
-    router.push('/library');
-  }, [router]);
+    location.assign('/library');
+  }, []);
 
   const handleSeek = useCallback((time: number) => {
     const engine = getAudioEngine();
@@ -451,50 +272,12 @@ export default function MixerContent() {
     setIsPlaying(false);
     setCurrentTime(0);
 
-    // Navigate to the new song
-    const newSong = currentSetlist.songs[index];
-    router.push(`/mixer?song=${newSong.slug}&setlist=${currentSetlist.id}&index=${index}`);
-  }, [currentSetlist, router]);
+    // No App Router request when switching songs during a service.
+    setLoadingState('checking-cache');
+    setSong({ ...currentSetlist.songs[index] });
+  }, [currentSetlist]);
 
-  // Full-screen errors (cache incomplete, critical errors)
-  if (loadingState === 'cache-incomplete') {
-    return (
-      <CacheIncompleteError
-        setlist={currentSetlist!}
-        missingCacheSongIds={missingCacheSongIds}
-        onDownloadAll={async () => {
-          const missingSongs = currentSetlist!.songs.filter((s) =>
-            missingCacheSongIds.includes(s.id)
-          );
-
-          try {
-            await downloadManager.downloadMultipleSongs(missingSongs);
-
-            // Retry initialization
-            setLoadingState('checking-cache');
-            setError(null);
-            initializeSong();
-          } catch (err) {
-            console.error('Download failed:', err);
-            setError(err instanceof Error ? err.message : 'Download failed');
-          }
-        }}
-        onBackToSetlist={() => router.push(`/setlist/${currentSetlist!.id}`)}
-      />
-    );
-  }
-
-  if (loadingState === 'error') {
-    return (
-      <LoadingOverlay
-        state={loadingState}
-        message={loadingMessage}
-        progress={loadingProgress}
-        error={error}
-      />
-    );
-  }
-
+  const busy = loadingState === 'checking-cache' || loadingState === 'loading-audio';
   const isLoading = loadingState !== 'ready';
 
   return (
@@ -512,24 +295,9 @@ export default function MixerContent() {
           />
         )}
 
-        {/* Local loading overlay - only covers mixer area */}
         {isLoading && (
-          <div className="absolute inset-0 bg-primary/80 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="text-center">
-              <div className="w-16 h-16 border-4 border-secondary border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-              <p className="text-white text-lg font-semibold">{loadingMessage}</p>
-              {loadingProgress > 0 && (
-                <div className="mt-3">
-                  <div className="w-64 h-2 bg-gray-dark rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-secondary transition-all duration-300"
-                      style={{ width: `${loadingProgress}%` }}
-                    />
-                  </div>
-                  <p className="text-sm text-gray-light mt-1">{loadingProgress}%</p>
-                </div>
-              )}
-            </div>
+          <div role="status" className="absolute inset-0 bg-primary/90 flex items-center justify-center p-6 text-center">
+            {busy ? loadingMessage : error || 'Choose a song or add songs to your setlist.'}
           </div>
         )}
       </div>
@@ -541,7 +309,7 @@ export default function MixerContent() {
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
               <h1 className="text-xl font-bold [overflow-wrap:anywhere] text-gray-lightest leading-tight">
-                {song?.song_name || 'Loading...'}
+                {song?.song_name || 'Natural Mixer'}
               </h1>
               {song && (
                 <div className="text-sm text-gray-light mt-2 flex flex-wrap gap-x-3 gap-y-1">
@@ -550,12 +318,12 @@ export default function MixerContent() {
                   {song.time_signature && <span>{song.time_signature}</span>}
                 </div>
               )}
-              {isStreaming && (
+              {isStreaming && !downloaded && (
                 <div className="text-xs text-yellow-500 mt-2 flex items-center gap-1">
                   Streaming · Internet required
                 </div>
               )}
-              {isLoading && (
+              {busy && (
                 <div className="text-xs text-secondary mt-2 flex items-center gap-2">
                   <div className="w-3 h-3 border-2 border-secondary border-t-transparent rounded-full animate-spin"></div>
                   Loading track data...
@@ -579,6 +347,7 @@ export default function MixerContent() {
           {/* Progress Bar */}
           <div className="mb-2">
             <input
+              disabled={isLoading}
               type="range"
               aria-label="Song position"
               min="0"
@@ -625,11 +394,9 @@ export default function MixerContent() {
           queue={currentSetlist}
           currentIndex={currentSetlistIndex}
           onSongSelect={handleSetlistSongSelect}
-          onAddSongs={() => setShowAddDrawer(true)}
-          onReorder={() => {
-            loadSetlist();
-          }}
-          isLoading={isLoading}
+          onAddSongs={currentSetlist?.id === QUEUE_ID ? () => setShowAddDrawer(true) : undefined}
+          onReorder={() => refresh(value => value + 1)}
+          isLoading={busy}
         />
 
         {/* Add Songs Drawer - overlays the right panel */}
@@ -637,7 +404,7 @@ export default function MixerContent() {
           isOpen={showAddDrawer}
           onClose={() => setShowAddDrawer(false)}
           currentQueueSlugs={currentSetlist?.songs.map((s) => s.slug) ?? []}
-          onSongAdded={loadSetlist}
+          onSongAdded={() => refresh(value => value + 1)}
         />
       </div>
     </div>

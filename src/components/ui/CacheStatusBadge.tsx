@@ -33,7 +33,7 @@ export default function CacheStatusBadge({
             clipRule="evenodd"
           />
         </svg>
-        Cached
+        Downloaded
       </span>
     );
   }
