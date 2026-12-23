@@ -61,13 +61,13 @@ export default function AddSongsDrawer({
   if (!isOpen) return null;
 
   return (
-    <div className="absolute inset-0 bg-primary-alt z-50 flex flex-col">
+    <div className="absolute inset-0 bg-[#152441] z-50 flex flex-col">
       {/* Header */}
       <div className="p-4 border-b border-gray-dark flex items-center justify-between flex-shrink-0">
-        <h2 className="text-sm font-semibold text-gray-light uppercase">Add Songs to Queue</h2>
+        <h2 className="text-sm font-semibold text-gray-light uppercase">Add Songs</h2>
         <button
           onClick={onClose}
-          className="p-1 rounded hover:bg-gray-dark transition-colors"
+          className="p-3 rounded hover:bg-gray-dark transition-colors"
           aria-label="Close"
         >
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -80,7 +80,7 @@ export default function AddSongsDrawer({
       <div className="p-3 border-b border-gray-dark flex-shrink-0">
         <input
           type="text"
-          placeholder="🔍 Search songs..."
+          placeholder="Search library"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           autoFocus
@@ -107,24 +107,24 @@ export default function AddSongsDrawer({
               return (
                 <div
                   key={song.id}
-                  className="flex items-center gap-2 p-2 rounded-lg bg-gray-dark/50 hover:bg-gray-dark transition-colors"
+                  className="flex items-center gap-2 p-2 rounded-lg bg-white/5 hover:bg-white/10 transition-colors"
                 >
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm text-white truncate">{song.song_name}</p>
+                    <p className="text-sm text-white [overflow-wrap:anywhere]">{song.song_name}</p>
                     <p className="text-xs text-gray-light">
-                      {cached ? '✅ Downloaded' : `☁️ ${song.total_size_mb.toFixed(1)} MB`}
+                      {cached ? '✓ Downloaded' : `${song.total_size_mb.toFixed(1)} MB`}
                       {song.bpm ? ` · ${song.bpm} BPM` : ''}
                     </p>
                   </div>
                   <button
                     onClick={() => !already && handleAdd(song)}
                     disabled={already}
-                    className={`flex-shrink-0 w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    className={`flex-shrink-0 w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
                       already
                         ? 'bg-green-700 text-white cursor-default'
-                        : 'bg-secondary hover:bg-secondary-bold text-primary'
+                        : 'bg-secondary hover:brightness-110 text-primary'
                     }`}
-                    aria-label={already ? 'Already in queue' : `Add ${song.song_name}`}
+                    aria-label={already ? 'Already in setlist' : `Add ${song.song_name}`}
                   >
                     {already ? (
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

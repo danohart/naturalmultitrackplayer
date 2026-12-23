@@ -2,6 +2,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { Pause, Play, Square } from 'lucide-react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { fetchSongBySlug, fetchSongsBySlugs } from '@/lib/api/wordpress';
 import { isSongCached, getSetlist, db, validateSetlistCache, getCachedSongBySlug, getCachedSongsBySlugs } from '@/lib/storage/db';
@@ -497,9 +498,9 @@ export default function MixerContent() {
   const isLoading = loadingState !== 'ready';
 
   return (
-    <div className="h-screen bg-gray-lightest text-white flex overflow-hidden">
+    <div className="h-dvh bg-[#0e1931] text-white flex flex-col min-[640px]:flex-row overflow-hidden">
       {/* Left Panel - Track Mixer */}
-      <div className="flex-1 flex flex-col min-w-0 relative">
+      <div className="flex-1 flex flex-col min-h-0 min-w-0 relative">
         {song && (
           <MixerControls
             tracks={song.tracks}
@@ -513,7 +514,7 @@ export default function MixerContent() {
 
         {/* Local loading overlay - only covers mixer area */}
         {isLoading && (
-          <div className="absolute inset-0 bg-primary/25 backdrop-blur-sm flex items-center justify-center z-50">
+          <div className="absolute inset-0 bg-primary/80 backdrop-blur-sm flex items-center justify-center z-50">
             <div className="text-center">
               <div className="w-16 h-16 border-4 border-secondary border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
               <p className="text-white text-lg font-semibold">{loadingMessage}</p>
@@ -533,13 +534,13 @@ export default function MixerContent() {
         )}
       </div>
 
-      {/* Right Panel - Song Info, Transport, Future Setlist */}
-      <div className="w-72 bg-primary-alt border-l border-gray-dark flex flex-col relative">
+      {/* Song and playback controls */}
+      <div className="relative flex h-[55%] min-h-0 flex-col overflow-y-auto border-l border-white/10 bg-[#152441] min-[640px]:h-full min-[640px]:w-[clamp(280px,31vw,370px)] min-[640px]:shrink-0">
         {/* Song Info */}
-        <div className="p-4 border-b border-gray-dark">
+        <div className="px-4 py-3">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 min-w-0">
-              <h1 className="text-xl md:text-2xl font-bold text-gray-lightest leading-tight">
+              <h1 className="text-xl font-bold [overflow-wrap:anywhere] text-gray-lightest leading-tight">
                 {song?.song_name || 'Loading...'}
               </h1>
               {song && (
@@ -551,7 +552,7 @@ export default function MixerContent() {
               )}
               {isStreaming && (
                 <div className="text-xs text-yellow-500 mt-2 flex items-center gap-1">
-                  ⚠️ Streaming (requires internet)
+                  Streaming · Internet required
                 </div>
               )}
               {isLoading && (
@@ -563,7 +564,7 @@ export default function MixerContent() {
             </div>
             <button
               onClick={handleBackToLibrary}
-              className="flex-shrink-0 p-2 rounded-lg bg-gray-dark hover:bg-gray-700 transition-colors"
+              className="flex-shrink-0 p-3 rounded-lg bg-white/10 hover:bg-white/20 transition-colors"
               aria-label="Back to library"
             >
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -574,65 +575,46 @@ export default function MixerContent() {
         </div>
 
         {/* Transport Controls */}
-        <div className="p-4 border-b border-gray-dark">
+        <div className="px-4">
           {/* Progress Bar */}
-          <div className="mb-4">
+          <div className="mb-2">
             <input
               type="range"
+              aria-label="Song position"
               min="0"
               max={duration || 100}
               value={currentTime}
               onChange={(e) => handleSeek(parseFloat(e.target.value))}
-              className="w-full h-10 bg-gray-dark rounded-lg appearance-none cursor-pointer slider"
+              className="block w-full h-11 cursor-pointer accent-secondary"
             />
-            <div className="flex justify-between text-xs text-gray-light mt-1 font-mono">
+            <div className="flex justify-between text-sm text-gray-light tabular-nums">
               <span>{formatTime(currentTime)}</span>
               <span>{formatTime(duration)}</span>
             </div>
           </div>
 
-          {/* Play/Pause Button - Wide */}
-          {isPlaying ? (
+          <div className="grid grid-cols-[3fr_2fr] gap-2">
             <button
-              onClick={handlePause}
+              onClick={isPlaying ? handlePause : handlePlay}
               disabled={isLoading}
-              className="w-full h-14 flex items-center justify-center gap-3 bg-yellow-600 hover:bg-yellow-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors shadow-lg text-lg font-semibold"
+              className={`flex min-h-14 items-center justify-center gap-2 rounded-lg text-lg font-bold disabled:opacity-50 ${isPlaying ? 'bg-red-700' : 'bg-emerald-400 text-primary'}`}
             >
-              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                <path d="M6 4h3v12H6V4zm5 0h3v12h-3V4z" />
-              </svg>
-              PAUSE
+              {isPlaying ? <Pause fill="currentColor" /> : <Play fill="currentColor" />}
+              {isPlaying ? 'Pause' : 'Play'}
             </button>
-          ) : (
             <button
-              onClick={handlePlay}
+              onClick={handleStop}
               disabled={isLoading}
-              className="w-full h-14 flex items-center justify-center gap-3 bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors shadow-lg text-lg font-semibold"
+              className="flex items-center justify-center gap-2 rounded-lg bg-white/10 font-semibold disabled:opacity-50"
             >
-              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20">
-                <path d="M6 4l10 6-10 6V4z" />
-              </svg>
-              PLAY
+              <Square size={18} fill="currentColor" />
+              Stop
             </button>
-          )}
-
-          {/* Stop Button - Wide */}
-          <button
-            onClick={handleStop}
-            disabled={isLoading}
-            className="w-full h-12 mt-2 flex items-center justify-center gap-3 bg-gray-dark hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors text-base font-medium"
-          >
-            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-              <rect x="6" y="6" width="8" height="8" />
-            </svg>
-            STOP
-          </button>
-
-          {/* Reset Button */}
+          </div>
           <button
             onClick={handleReset}
             disabled={isLoading}
-            className="w-full h-10 mt-2 flex items-center justify-center gap-2 bg-secondary hover:bg-secondary-bold disabled:opacity-50 disabled:cursor-not-allowed text-primary rounded-lg transition-colors text-sm font-medium"
+            className="mx-auto block min-h-11 px-4 text-sm font-medium text-gray-light hover:text-white disabled:opacity-50"
           >
             Reset Mixer
           </button>
