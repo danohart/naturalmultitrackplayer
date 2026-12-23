@@ -5,7 +5,9 @@ import { useState, useMemo, useEffect } from 'react';
 import { HydratedSetlist } from '@/lib/types';
 import { useDownloadStore } from '@/store/useDownloadStore';
 import { downloadManager } from '@/lib/storage/downloadManager';
-import { QUEUE_ID, reorderQueue, removeFromQueue } from '@/lib/storage/queue';
+import { QUEUE_ID } from '@/lib/storage/queue';
+import { getSetlist, saveSetlist } from '@/lib/storage/db';
+import { useOfflineReady } from '@/lib/hooks/useOfflineReady';
 import QueueSongRow from './QueueSongRow';
 import {
   DndContext,
@@ -40,6 +42,7 @@ export default function QueuePanel({
   onReorder,
   isLoading = false,
 }: QueuePanelProps) {
+  const [checked, setChecked] = useState<HydratedSetlist | null>(null);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
 
@@ -50,20 +53,24 @@ export default function QueuePanel({
 
   // Check cache status when queue loads
   useEffect(() => {
+    let cancelled = false;
     if (queue && queue.songs.length > 0) {
       const songIds = queue.songs.map((s) => s.id);
-      checkMultipleCacheStatus(songIds);
+      checkMultipleCacheStatus(songIds).then(() => {
+        if (!cancelled) setChecked(queue);
+      });
     }
     // Exit edit mode when queue becomes empty
     if (queue && queue.songs.length === 0) {
       setIsEditMode(false);
     }
+    return () => { cancelled = true; };
   }, [queue, checkMultipleCacheStatus]);
 
   // Configure drag sensors for desktop and touch devices
   const sensors = useSensors(
-    useSensor(PointerSensor),
-    useSensor(TouchSensor),
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
     })
@@ -73,6 +80,21 @@ export default function QueuePanel({
     () => queue?.songs.filter((song) => cacheStatus[song.id] !== 'cached') ?? [],
     [queue, cacheStatus]
   );
+
+  const shellReady = useOfflineReady(
+    queue?.id,
+    Boolean(queue && queue === checked && queue.songs.length &&
+      !queue.missingSlugs.length && !notDownloadedSongs.length)
+  );
+
+  const editable = queue?.missingSlugs.length === 0;
+  async function saveOrder(songSlugs: string[]) {
+    if (!queue || !editable) return;
+    const saved = await getSetlist(queue.id);
+    if (!saved) return;
+    await saveSetlist({ ...saved, songSlugs, updated_at: new Date().toISOString() });
+    onReorder?.();
+  }
 
   // Handle drag end event
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -97,8 +119,7 @@ export default function QueuePanel({
     const newSlugs = newSongs.map((s) => s.slug);
 
     try {
-      await reorderQueue(newSlugs);
-      onReorder?.();
+      await saveOrder(newSlugs);
     } catch (error) {
       console.error('Failed to reorder queue:', error);
     }
@@ -106,8 +127,7 @@ export default function QueuePanel({
 
   // Handle remove song from queue
   const handleRemove = async (songSlug: string) => {
-    await removeFromQueue(songSlug);
-    onReorder?.();
+    if (queue) await saveOrder(queue.songs.filter(s => s.slug !== songSlug).map(s => s.slug));
   };
 
   // Handle Download All
@@ -133,10 +153,11 @@ export default function QueuePanel({
 
     try {
       await downloadManager.downloadMultipleSongs(notDownloadedSongs);
-      console.log('All songs downloaded successfully');
     } catch (error) {
       console.error('Download failed:', error);
-      alert('Some downloads failed. Please try again.');
+      alert(error instanceof Error && error.name === 'QuotaExceededError'
+        ? 'Free up space on this device and retry the download.'
+        : 'Some songs did not download. Check your connection and retry. Saved songs are still available.');
     } finally {
       setIsDownloadingAll(false);
     }
@@ -152,7 +173,7 @@ export default function QueuePanel({
         <h2 className="flex-1 truncate text-lg font-semibold">
           {queue.id === QUEUE_ID ? 'Setlist' : queue.name}
         </h2>
-        {queue.songs.length > 0 && (
+        {editable && queue.songs.length > 0 && (
           <button
             onClick={() => setIsEditMode((v) => !v)}
             className="min-h-11 min-w-11 text-sm text-gray-light hover:text-white"
@@ -169,7 +190,9 @@ export default function QueuePanel({
           </button>
         )}
       </div>
-      {notDownloadedSongs.length > 0 && (
+      {queue.songs.length > 0 && checked !== queue ? (
+        <p role="status" className="text-center text-gray-light">Checking downloads…</p>
+      ) : notDownloadedSongs.length > 0 ? (
         <button
           onClick={handleDownloadAll}
           disabled={isDownloadingAll}
@@ -177,6 +200,10 @@ export default function QueuePanel({
         >
           {isDownloadingAll ? 'Downloading…' : 'Download Setlist'}
         </button>
+      ) : queue.songs.length > 0 && !queue.missingSlugs.length && (
+        <p role="status" className="px-4 py-2 text-sm text-emerald-300">
+          {shellReady ? '✓ Ready offline on this device' : 'Audio saved · Offline startup not confirmed'}
+        </p>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-3">
         {queue.songs.length === 0 && (
@@ -199,7 +226,7 @@ export default function QueuePanel({
                 isActive={index === currentIndex}
                 onClick={() => onSongSelect(index)}
                 disabled={isLoading && index !== currentIndex}
-                isDraggable={!isLoading}
+                isDraggable={editable && !isLoading}
                 isEditMode={isEditMode}
                 onRemove={() => handleRemove(song.slug)}
               />
@@ -212,7 +239,7 @@ export default function QueuePanel({
       <div className="flex gap-2 px-4 py-3">
         <button
           onClick={() => onSongSelect(currentIndex - 1)}
-          disabled={isLoading || currentIndex === 0}
+          disabled={isLoading || currentIndex <= 0}
           className="flex-1 min-h-11 bg-white/10 hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition-colors"
         >
           Previous

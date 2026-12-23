@@ -1,7 +1,7 @@
 // src/lib/storage/downloadManager.ts
 
 import { Song } from '@/lib/types';
-import { db } from '@/lib/storage/db';
+import { db, hasValidTrack, isSongCached, saveTrack, validTracks } from '@/lib/storage/db';
 import { useDownloadStore } from '@/store/useDownloadStore';
 
 interface DownloadQueueItem {
@@ -14,19 +14,9 @@ interface DownloadQueueItem {
 class DownloadManager {
   private queue: DownloadQueueItem[] = [];
   private activeDownloads = 0;
-  private maxConcurrentDownloads: number;
-  private isIPad: boolean;
-
-  constructor() {
-    // Detect iPad
-    this.isIPad =
-      typeof navigator !== 'undefined' &&
-      /iPad|Macintosh/.test(navigator.userAgent) &&
-      'ontouchend' in document;
-
-    // Limit concurrent downloads on iPad to prevent memory issues
-    this.maxConcurrentDownloads = this.isIPad ? 2 : 3;
-  }
+  // Only one stem is fetched and decoded at a time, including on older tablets.
+  private maxConcurrentDownloads = 1;
+  private pending = new Map<number, Promise<void>>();
 
   /**
    * Download a single song with all its tracks
@@ -35,10 +25,14 @@ class DownloadManager {
     song: Song,
     onProgress?: (percent: number) => void
   ): Promise<void> {
-    return new Promise((resolve, reject) => {
+    const existing = this.pending.get(song.id);
+    if (existing) return existing;
+    const task = new Promise<void>((resolve, reject) => {
       this.queue.push({ song, onProgress, resolve, reject });
       this.processQueue();
-    });
+    }).finally(() => this.pending.delete(song.id));
+    this.pending.set(song.id, task);
+    return task;
   }
 
   /**
@@ -46,7 +40,9 @@ class DownloadManager {
    */
   async downloadMultipleSongs(songs: Song[]): Promise<void> {
     const promises = songs.map((song) => this.downloadSong(song));
-    await Promise.all(promises);
+    const results = await Promise.allSettled(promises);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
   }
 
   /**
@@ -134,125 +130,32 @@ class DownloadManager {
     song: Song,
     onProgress?: (percent: number) => void
   ): Promise<void> {
-    // Check storage quota before downloading
-    const quota = await this.checkStorageQuota();
-    if (quota && quota.percentUsed > 80) {
-      console.warn(
-        `Storage ${quota.percentUsed.toFixed(0)}% full. Download may fail.`
-      );
+    if (!validTracks(song.tracks)) throw new Error('Incomplete track list');
+    const store = useDownloadStore.getState();
+    let completed = 0;
+    for (const track of song.tracks) {
+      if (!(await hasValidTrack(song.id, track))) {
+        const response = await fetch(track.url, { cache: 'no-store', signal: AbortSignal.timeout(120000) });
+        if (response.status !== 200) throw new Error('Incomplete download');
+        const data = await response.arrayBuffer();
+        await saveTrack(song.id, track, data);
+      }
+      const percent = Math.floor(++completed * 95 / song.tracks.length);
+      onProgress?.(percent);
+      store.setProgress(song.id, percent);
     }
 
-    const tracks = song.tracks.map((t) => ({
-      filename: t.converted_filename,
-      url: t.url,
-      size_mb: t.size_mb,
-    }));
-
-    const totalSize = tracks.reduce((sum, t) => sum + t.size_mb, 0);
-    let downloadedSize = 0;
-
-    // Download tracks in parallel (limited by maxConcurrentDownloads at manager level)
-    const trackPromises = tracks.map(async (track) => {
-      const arrayBuffer = await this.downloadTrackWithChunking(track.url);
-
-      await db.cachedTracks.put({
-        songId: song.id,
-        trackFilename: track.filename,
-        audioData: arrayBuffer,
-        cachedAt: new Date().toISOString(),
-      });
-
-      downloadedSize += track.size_mb;
-      const progress = Math.round((downloadedSize / totalSize) * 100);
-
-      if (onProgress) {
-        onProgress(progress);
-      }
-
-      const store = useDownloadStore.getState();
-      store.setProgress(song.id, progress);
-
-      return track.size_mb;
-    });
-
-    await Promise.all(trackPromises);
-
-    // Save song metadata
     await db.cachedSongs.put({
       id: song.id,
       slug: song.slug,
       song_name: song.song_name,
       metadata: JSON.stringify(song),
       cached_at: new Date().toISOString(),
-      total_size_mb: totalSize,
+      total_size_mb: song.total_size_mb,
     });
-  }
-
-  private async downloadTrackWithChunking(url: string): Promise<ArrayBuffer> {
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to download: ${response.statusText}`);
-    }
-
-    // For large files on iPad, use chunked reading to avoid memory spikes
-    const contentLength = parseInt(
-      response.headers.get('content-length') || '0'
-    );
-
-    if (this.isIPad && contentLength > 50 * 1024 * 1024) {
-      // Chunked download for files >50MB on iPad
-      const reader = response.body!.getReader();
-      const chunks: Uint8Array[] = [];
-      let receivedLength = 0;
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        chunks.push(value);
-        receivedLength += value.length;
-
-        // Yield to browser every 10MB for garbage collection
-        if (receivedLength % (10 * 1024 * 1024) < value.length) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-      }
-
-      // Combine chunks
-      const allChunks = new Uint8Array(receivedLength);
-      let position = 0;
-      for (const chunk of chunks) {
-        allChunks.set(chunk, position);
-        position += chunk.length;
-      }
-
-      return allChunks.buffer;
-    } else {
-      // Standard download for smaller files
-      return await response.arrayBuffer();
-    }
-  }
-
-  private async checkStorageQuota(): Promise<{
-    available: number;
-    used: number;
-    quota: number;
-    percentUsed: number;
-  } | null> {
-    if (navigator.storage && navigator.storage.estimate) {
-      const estimate = await navigator.storage.estimate();
-      return {
-        available: (estimate.quota || 0) - (estimate.usage || 0),
-        used: estimate.usage || 0,
-        quota: estimate.quota || 0,
-        percentUsed: estimate.quota
-          ? (estimate.usage! / estimate.quota) * 100
-          : 0,
-      };
-    }
-    return null;
+    if (!(await isSongCached(song.id))) throw new Error('Could not verify saved audio');
+    onProgress?.(100);
   }
 }
 
-// Export singleton instance
 export const downloadManager = new DownloadManager();

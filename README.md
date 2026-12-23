@@ -44,6 +44,27 @@ npm run build
 npm start
 ```
 
+## Preparing a service offline
+
+1. Open the production app on the device you plan to use. If you installed it on the Home Screen, open it from that icon before downloading.
+2. Add songs, arrange them, and tap **Download Setlist**. Leave the app open while it saves the tracks. A retry reuses verified files.
+3. Wait for **Ready offline**. **Audio saved** alone means offline startup is still unconfirmed.
+4. Close the app, switch to airplane mode, reopen it, and tap **Open Mixer**. Check each song and the actual audio output before the service.
+
+Open Mixer restores the most recently prepared list on this device. Opening a complete setlist also selects it for the next launch. The mixer plays downloaded tracks locally even on Wi-Fi. An undownloaded song can still be previewed online. Clearing site data removes downloads. Recheck readiness after a browser update or if device storage runs low.
+
+### Offline regression test
+
+Use a production build on localhost or HTTPS. Development mode disables the service worker. With `npm start` running locally, run these commands in another terminal.
+
+```bash
+npm install --no-save --package-lock=false playwright
+npx playwright install chromium
+node tests/offline.cjs
+```
+
+The test runs in a temporary browser profile with a mock WordPress catalog and silent WAV files. It checks a failed download, a retry, playback after an offline browser restart, a missing track, and a named setlist. The deliberate bad file produces an expected decoding error. Test full-length R2 recordings and real audio hardware separately.
+
 ## Project Structure
 
 ```

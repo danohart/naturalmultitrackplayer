@@ -15,7 +15,7 @@ export class AudioEngine {
   // Persistent cache of decoded audio buffers across all songs
   // Structure: decodedCache[songId][trackFilename] = AudioBuffer
   private decodedCache: Map<number, Map<string, AudioBuffer>> = new Map();
-  private maxCachedSongs = 10;
+  private maxCachedSongs = 2;
 
   private startTime: number = 0;
   private pausedAt: number = 0;
@@ -37,7 +37,7 @@ export class AudioEngine {
   /**
    * Load all tracks for a song - uses cache if available
    */
-  async loadSong(songId: number, tracks: Track[]): Promise<void> {
+  async loadSong(songId: number, tracks: Track[], signal?: AbortSignal): Promise<void> {
     if (!this.audioContext) {
       throw new Error('AudioContext not initialized');
     }
@@ -51,7 +51,7 @@ export class AudioEngine {
 
     // Otherwise decode and cache
     await this.decodeAndCacheSong(songId, tracks);
-    this.activateSong(songId);
+    if (!signal?.aborted) this.activateSong(songId);
   }
 
   /**
@@ -77,14 +77,14 @@ export class AudioEngine {
    * Used when song is not cached but user is online
    * Does NOT add to decodedCache - temporary playback only
    */
-  async loadSongFromUrls(songId: number, tracks: Track[]): Promise<void> {
+  async loadSongFromUrls(songId: number, tracks: Track[], signal?: AbortSignal): Promise<void> {
     if (!this.audioContext) {
       throw new Error('AudioContext not initialized');
     }
 
     // Download and decode directly from URLs
     const decodePromises = tracks.map(async (track) => {
-      const response = await fetch(track.url);
+      const response = await fetch(track.url, { signal });
       if (!response.ok) {
         throw new Error(`Failed to stream ${track.display_name}`);
       }
@@ -96,6 +96,8 @@ export class AudioEngine {
     });
 
     const results = await Promise.all(decodePromises);
+
+    if (signal?.aborted) return;
 
     // Store in temporary buffers (don't cache to decodedCache)
     const songBuffers = new Map<string, AudioBuffer>();
@@ -137,9 +139,8 @@ export class AudioEngine {
         throw new Error(`Track not found in cache: ${track.converted_filename}`);
       }
 
-      // Clone the ArrayBuffer since decodeAudioData detaches it
-      const clonedBuffer = arrayBuffer.slice(0);
-      const audioBuffer = await this.audioContext!.decodeAudioData(clonedBuffer);
+      // IndexedDB has already returned a private copy.
+      const audioBuffer = await this.audioContext!.decodeAudioData(arrayBuffer);
 
       return { filename: track.converted_filename, buffer: audioBuffer };
     });

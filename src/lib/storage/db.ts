@@ -1,7 +1,7 @@
 // src/lib/storage/db.ts
 
 import Dexie, { Table } from 'dexie';
-import { CachedTrack, SetlistData } from '../types';
+import { CachedTrack, SetlistData, Song, Track } from '../types';
 
 // Queue ID constant
 export const QUEUE_ID = '__GLOBAL_QUEUE__';
@@ -16,7 +16,7 @@ export interface CachedSong {
 }
 
 export class MixerDatabase extends Dexie {
-  cachedTracks!: Table<CachedTrack, number>;
+  cachedTracks!: Table<CachedTrack & { id?: number }, number>;
   cachedSongs!: Table<CachedSong, number>;
   setlists!: Table<SetlistData, string>;
 
@@ -33,26 +33,71 @@ export class MixerDatabase extends Dexie {
 
 export const db = new MixerDatabase();
 
-/**
- * Check if a song metadata is cached (quick check)
- */
-export async function isSongCached(songId: number): Promise<boolean> {
-  const cached = await db.cachedSongs.get(songId);
-  return !!cached;
+export function parseSong(record?: CachedSong): Song | undefined {
+  if (!record) return;
+  try {
+    const song: Song = JSON.parse(record.metadata);
+    if (song.id === record.id && song.slug === record.slug && validTracks(song.tracks)) return song;
+  } catch {
+    // Invalid metadata should not prevent opening the rest of a setlist.
+  }
 }
 
-/**
- * Check if a song is fully cached (verifies all tracks exist)
- */
-export async function isSongFullyCached(
-  songId: number,
-  trackCount: number
-): Promise<boolean> {
-  const cachedTrackCount = await db.cachedTracks
-    .where('songId')
-    .equals(songId)
-    .count();
-  return cachedTrackCount === trackCount;
+export function validTracks(tracks: Track[]): boolean {
+  return Array.isArray(tracks) && tracks.length > 0 &&
+    tracks.every(t => t?.converted_filename && t.url) &&
+    new Set(tracks.map(t => t.converted_filename)).size === tracks.length;
+}
+
+async function fingerprint(data: ArrayBuffer): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+let decoder: OfflineAudioContext | undefined;
+async function verifyAudio(data: ArrayBuffer) {
+  decoder ??= new OfflineAudioContext(1, 1, 44100);
+  const audio = await decoder.decodeAudioData(data.slice(0));
+  if (!audio.length) throw new Error('Empty audio file');
+  return fingerprint(data);
+}
+
+// Keep the v1 schema. Replace any duplicate rows from interrupted older downloads.
+export async function saveTrack(songId: number, track: Track, audioData: ArrayBuffer) {
+  const digest = await verifyAudio(audioData);
+  const trackFilename = track.converted_filename;
+  await db.transaction('rw', db.cachedTracks, async () => {
+    await db.cachedTracks.where('[songId+trackFilename]').equals([songId, trackFilename]).delete();
+    await db.cachedTracks.add({
+      songId, trackFilename, audioData, digest, source: track.url, cachedAt: new Date().toISOString(),
+    });
+  });
+}
+
+export async function hasValidTrack(songId: number, track: Track): Promise<boolean> {
+  const row = await db.cachedTracks.where('[songId+trackFilename]')
+    .equals([songId, track.converted_filename]).first();
+  if (!row?.audioData?.byteLength || (row.source && row.source !== track.url)) return false;
+  if (row.digest) return row.digest === await fingerprint(row.audioData);
+  try {
+    // Decode older downloads once without needing a network connection.
+    const digest = await verifyAudio(row.audioData);
+    if (row.id !== undefined) {
+      await db.cachedTracks.update(row.id, { digest, source: track.url });
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isSongCached(songId: number): Promise<boolean> {
+  const song = parseSong(await db.cachedSongs.get(songId));
+  if (!song) return false;
+  for (const track of song.tracks) {
+    if (!(await hasValidTrack(songId, track))) return false;
+  }
+  return true;
 }
 
 /**
@@ -74,17 +119,16 @@ export async function getCachedSongBySlug(slug: string): Promise<CachedSong | un
  * Returns songs that are available in cache, and lists missing slugs
  */
 export async function getCachedSongsBySlugs(slugs: string[]): Promise<{
-  songs: any[];
+  songs: Song[];
   missingSlugs: string[];
 }> {
-  const songs: any[] = [];
+  const songs: Song[] = [];
   const missingSlugs: string[] = [];
 
   for (const slug of slugs) {
-    const cachedSong = await getCachedSongBySlug(slug);
+    const cachedSong = parseSong(await getCachedSongBySlug(slug));
     if (cachedSong) {
-      // Parse the metadata JSON to get the full Song object
-      songs.push(JSON.parse(cachedSong.metadata));
+      songs.push(cachedSong);
     } else {
       missingSlugs.push(slug);
     }

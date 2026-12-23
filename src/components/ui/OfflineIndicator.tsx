@@ -5,6 +5,14 @@ import { useOnlineStatus } from '@/lib/hooks/useOnlineStatus';
 import { useEffect, useState } from 'react';
 
 export default function OfflineIndicator() {
+  useEffect(() => {
+    if (process.env.NODE_ENV === 'production' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(error => {
+        console.error('Offline app installation failed', error);
+      });
+    }
+  }, []);
+
   const isOnline = useOnlineStatus();
   const [show, setShow] = useState(false);
 
@@ -22,10 +30,10 @@ export default function OfflineIndicator() {
 
   return (
     <div
-      className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-lg transition-all ${
+      className={`pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg shadow-lg transition-all ${
         isOnline
           ? 'bg-green-600 text-white'
-          : 'bg-secondary-bold text-white'
+          : 'bg-primary text-gray-light'
       }`}
     >
       <div className="flex items-center gap-2">
@@ -36,8 +44,7 @@ export default function OfflineIndicator() {
           </>
         ) : (
           <>
-            <span className="text-xl">⚠️</span>
-            <span className="font-semibold">You're offline</span>
+            <span className="font-semibold">Offline</span>
           </>
         )}
       </div>
