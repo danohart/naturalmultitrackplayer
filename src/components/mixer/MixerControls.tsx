@@ -27,65 +27,56 @@ export default function MixerControls({
     return (
       <div
         key={track.converted_filename}
-        className={`bg-primary-alt rounded-lg p-2 border-2 transition-all flex flex-col ${
-          state.solo ? 'border-yellow-500' : state.muted ? 'border-red-500' : 'border-gray-dark'
-        }`}
+        className="flex min-w-0 flex-col items-center gap-2 rounded-xl border border-white/10 bg-primary px-1.5 py-2"
       >
-        {/* Track Name */}
-        <div className="text-center mb-2">
-          <h3 className="font-semibold text-xs md:text-sm leading-tight">{track.display_name}</h3>
-          <span className="text-xs text-gray-light capitalize">{track.type}</span>
-        </div>
-
-        {/* Volume Slider (Vertical) - flex-1 to fill available space */}
-        <div className="flex justify-center flex-1 mb-2">
-          <div className="relative w-full max-w-16 rounded-md bg-gray-700 overflow-hidden">
+        <h3 className="flex min-h-10 items-center text-center text-sm font-semibold leading-tight [overflow-wrap:anywhere]">
+          {track.display_name}
+        </h3>
+        <div className="relative flex w-full flex-1 justify-center rounded-lg focus-within:ring-2 focus-within:ring-white">
+          <div className="relative w-5 overflow-hidden rounded-full bg-[#0d172d]">
             <div
-              className={`absolute bottom-0 w-full transition-all ${state.solo ? 'bg-yellow-500' : state.muted ? 'bg-red-500' : 'bg-secondary'}`}
+              className={`absolute bottom-0 w-full rounded-full ${state.muted ? 'bg-rose-400' : 'bg-secondary'}`}
               style={{ height: `${volumePercent}%` }}
-            ></div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              value={volumePercent}
-              onChange={(e) => onVolumeChange(track.converted_filename, parseInt(e.target.value) / 100)}
-              disabled={disabled}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
-              style={{ writingMode: 'vertical-lr', direction: 'rtl' } as React.CSSProperties}
-            />
+          />
           </div>
+          <div
+            className="pointer-events-none absolute w-11 rounded border border-black/20 bg-white py-2 shadow-md"
+            style={{ bottom: `calc(${volumePercent}% - ${volumePercent * 0.2}px)` }}
+          >
+            <div className="mx-auto h-0.5 w-6 bg-primary" />
+          </div>
+          <input
+            aria-label={`${track.display_name} volume`}
+            aria-valuetext={`${volumePercent}%`}
+            type="range"
+            min="0"
+            max="100"
+            value={volumePercent}
+            onChange={(e) => onVolumeChange(track.converted_filename, parseInt(e.target.value) / 100)}
+            disabled={disabled}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
+            style={{ writingMode: 'vertical-lr', direction: 'rtl' } as React.CSSProperties}
+          />
         </div>
-
-        {/* Volume Display */}
-        <div className="text-center text-xs text-gray-400 mb-2">{volumePercent}%</div>
-
-        {/* Mute/Solo Buttons */}
-        <div className="flex gap-1">
+        <span className="text-sm font-medium tabular-nums text-gray-light">{volumePercent}%</span>
+        <div className="grid w-full grid-cols-2 gap-1">
           <button
+            aria-label={`Mute ${track.display_name}`}
+            aria-pressed={state.muted}
             onClick={() => onMuteToggle(track.converted_filename)}
             disabled={disabled}
-            className={`flex-1 py-2 rounded text-xs md:text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-              state.muted
-                ? 'bg-red-600 hover:bg-red-700 text-white'
-                : 'bg-gray-700 hover:bg-gray-600 text-gray-300'
-            }`}
+            className="min-h-11 rounded-md bg-white/10 text-xs font-semibold aria-pressed:bg-red-700 disabled:opacity-50"
           >
-            <span className="md:hidden">M</span>
-            <span className="hidden md:inline">MUTE</span>
+            Mute
           </button>
-
           <button
+            aria-label={`Solo ${track.display_name}`}
+            aria-pressed={state.solo}
             onClick={() => onSoloToggle(track.converted_filename)}
             disabled={disabled}
-            className={`flex-1 py-2 rounded text-xs md:text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-              state.solo
-                ? 'bg-yellow-600 hover:bg-yellow-700 text-white'
-                : 'bg-gray-700 hover:bg-gray-600 text-gray-300'
-            }`}
+            className="min-h-11 rounded-md bg-white/10 text-xs font-semibold aria-pressed:bg-secondary aria-pressed:text-primary disabled:opacity-50"
           >
-            <span className="md:hidden">S</span>
-            <span className="hidden md:inline">SOLO</span>
+            Solo
           </button>
         </div>
       </div>
@@ -93,7 +84,7 @@ export default function MixerControls({
   };
 
   return (
-    <div className="h-full grid grid-cols-6 gap-2 p-2 auto-rows-fr">
+    <div className="grid h-full min-h-0 auto-rows-[minmax(240px,1fr)] grid-cols-2 gap-2 overflow-y-auto p-2 min-[640px]:grid-cols-3 min-[760px]:grid-cols-4 min-[980px]:grid-cols-6">
       {tracks.map(renderTrack)}
     </div>
   );

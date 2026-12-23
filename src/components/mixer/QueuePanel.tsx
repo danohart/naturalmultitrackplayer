@@ -5,7 +5,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { HydratedSetlist } from '@/lib/types';
 import { useDownloadStore } from '@/store/useDownloadStore';
 import { downloadManager } from '@/lib/storage/downloadManager';
-import { reorderQueue, removeFromQueue } from '@/lib/storage/queue';
+import { QUEUE_ID, reorderQueue, removeFromQueue } from '@/lib/storage/queue';
 import QueueSongRow from './QueueSongRow';
 import {
   DndContext,
@@ -40,7 +40,6 @@ export default function QueuePanel({
   onReorder,
   isLoading = false,
 }: QueuePanelProps) {
-  const [searchQuery, setSearchQuery] = useState('');
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
 
@@ -70,24 +69,10 @@ export default function QueuePanel({
     })
   );
 
-  // Filter and categorize songs
-  const { downloadedSongs, notDownloadedSongs } = useMemo(() => {
-    if (!queue) {
-      return { downloadedSongs: [], notDownloadedSongs: [] };
-    }
-
-    const filtered = queue.songs.filter((song) =>
-      song.song_name.toLowerCase().includes(searchQuery.toLowerCase())
-    );
-
-    const downloaded = filtered.filter((s) => cacheStatus[s.id] === 'cached');
-    const notDownloaded = filtered.filter((s) => cacheStatus[s.id] !== 'cached');
-
-    return {
-      downloadedSongs: downloaded,
-      notDownloadedSongs: notDownloaded,
-    };
-  }, [queue, searchQuery, cacheStatus]);
+  const notDownloadedSongs = useMemo(
+    () => queue?.songs.filter((song) => cacheStatus[song.id] !== 'cached') ?? [],
+    [queue, cacheStatus]
+  );
 
   // Handle drag end event
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -157,78 +142,46 @@ export default function QueuePanel({
     }
   };
 
-  // Get song index in original queue
-  const getSongIndex = (songId: number) => {
-    if (!queue) return -1;
-    return queue.songs.findIndex((s) => s.id === songId);
-  };
-
   if (!queue) {
-    return (
-      <div className="flex-1 p-4 border-t border-gray-dark">
-        <h2 className="text-sm font-semibold text-gray-light uppercase mb-2">
-          Queue
-        </h2>
-        <p className="text-sm text-gray-light italic mb-3">
-          No queue loaded.
-        </p>
-      </div>
-    );
+    return <p className="p-4 text-gray-light">No setlist loaded.</p>;
   }
 
   return (
-    <div className="flex-1 flex flex-col border-t border-gray-dark min-h-0">
-      {/* Header */}
-      <div className="p-4 pb-2">
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="text-sm font-semibold text-gray-light uppercase">
-              {queue.name}
-            </h2>
-            <span className="text-xs text-gray-light">
-              {queue.songs.length} song{queue.songs.length !== 1 ? 's' : ''}
-            </span>
-          </div>
-          {queue.songs.length > 0 && (
-            <button
-              onClick={() => setIsEditMode((v) => !v)}
-              className={`text-xs px-2 py-1 rounded transition-colors ${
-                isEditMode
-                  ? 'bg-secondary text-primary font-semibold'
-                  : 'text-gray-light hover:text-white'
-              }`}
-            >
-              {isEditMode ? 'Done' : 'Edit'}
-            </button>
-          )}
-        </div>
-
-        {/* Search bar */}
-        <input
-          type="text"
-          placeholder="🔍 Search songs..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="w-full bg-gray-dark text-white px-3 py-2 rounded-lg text-sm placeholder-gray-light focus:outline-none focus:ring-2 focus:ring-secondary"
-        />
-      </div>
-
-      {/* Song lists */}
-      <div className="flex-1 overflow-y-auto px-4 pb-2">
-        {queue.songs.length === 0 && !searchQuery && (
-          <div className="flex flex-col items-center justify-center py-8 text-center">
-            <p className="text-sm text-gray-light mb-4">No songs in queue yet.</p>
-            {onAddSongs && (
-              <button
-                onClick={onAddSongs}
-                className="bg-secondary hover:bg-secondary-bold text-primary px-4 py-2 rounded-lg text-sm font-medium transition-colors"
-              >
-                + Add Songs
-              </button>
-            )}
-          </div>
+    <div className="flex min-h-64 flex-1 flex-col border-t border-white/15">
+      <div className="flex min-h-14 items-center gap-2 px-4">
+        <h2 className="flex-1 truncate text-lg font-semibold">
+          {queue.id === QUEUE_ID ? 'Setlist' : queue.name}
+        </h2>
+        {queue.songs.length > 0 && (
+          <button
+            onClick={() => setIsEditMode((v) => !v)}
+            className="min-h-11 min-w-11 text-sm text-gray-light hover:text-white"
+          >
+            {isEditMode ? 'Done' : 'Edit'}
+          </button>
         )}
-
+        {onAddSongs && (
+          <button
+            onClick={onAddSongs}
+            className="min-h-11 rounded-lg bg-secondary px-3 text-sm font-semibold text-primary"
+          >
+            + Add Songs
+          </button>
+        )}
+      </div>
+      {notDownloadedSongs.length > 0 && (
+        <button
+          onClick={handleDownloadAll}
+          disabled={isDownloadingAll}
+          className="mx-4 mb-2 min-h-11 rounded-lg border border-secondary/50 text-sm font-semibold text-secondary disabled:opacity-50"
+        >
+          {isDownloadingAll ? 'Downloading…' : 'Download Setlist'}
+        </button>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3">
+        {queue.songs.length === 0 && (
+          <p className="py-4 text-center text-sm text-gray-light">Your setlist is empty.</p>
+        )}
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
@@ -238,108 +191,36 @@ export default function QueuePanel({
             items={queue.songs.map((s) => s.id)}
             strategy={verticalListSortingStrategy}
           >
-            {/* Ready for Offline section */}
-            {downloadedSongs.length > 0 && (
-              <div className="mb-4">
-                <div className="flex items-center gap-2 mb-2">
-                  <h3 className="text-xs font-semibold text-green-500 uppercase">
-                    📱 Ready for Offline ({downloadedSongs.length})
-                  </h3>
-                </div>
-                <div className="space-y-1">
-                  {downloadedSongs.map((song) => {
-                    const songIndex = getSongIndex(song.id);
-                    return (
-                      <QueueSongRow
-                        key={song.id}
-                        song={song}
-                        index={songIndex}
-                        isActive={songIndex === currentIndex}
-                        onClick={() => onSongSelect(songIndex)}
-                        disabled={isLoading && songIndex !== currentIndex}
-                        isDraggable={!isLoading}
-                        isEditMode={isEditMode}
-                        onRemove={() => handleRemove(song.slug)}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Needs Internet section */}
-            {notDownloadedSongs.length > 0 && (
-              <div className="mb-4">
-                <div className="flex items-center justify-between mb-2">
-                  <h3 className="text-xs font-semibold text-yellow-500 uppercase">
-                    ⚠️ Needs Internet ({notDownloadedSongs.length})
-                  </h3>
-                  <button
-                    onClick={handleDownloadAll}
-                    disabled={isDownloadingAll}
-                    className="text-xs text-gray-light hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {isDownloadingAll ? 'Downloading...' : 'Download All'}
-                  </button>
-                </div>
-                <div className="space-y-1">
-                  {notDownloadedSongs.map((song) => {
-                    const songIndex = getSongIndex(song.id);
-                    return (
-                      <QueueSongRow
-                        key={song.id}
-                        song={song}
-                        index={songIndex}
-                        isActive={songIndex === currentIndex}
-                        onClick={() => onSongSelect(songIndex)}
-                        disabled={isLoading && songIndex !== currentIndex}
-                        isDraggable={!isLoading}
-                        isEditMode={isEditMode}
-                        onRemove={() => handleRemove(song.slug)}
-                      />
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Empty state when search has no results */}
-            {searchQuery &&
-              downloadedSongs.length === 0 &&
-              notDownloadedSongs.length === 0 && (
-                <p className="text-sm text-gray-light italic text-center py-4">
-                  No songs match &quot;{searchQuery}&quot;
-                </p>
-              )}
+            {queue.songs.map((song, index) => (
+              <QueueSongRow
+                key={song.id}
+                song={song}
+                index={index}
+                isActive={index === currentIndex}
+                onClick={() => onSongSelect(index)}
+                disabled={isLoading && index !== currentIndex}
+                isDraggable={!isLoading}
+                isEditMode={isEditMode}
+                onRemove={() => handleRemove(song.slug)}
+              />
+            ))}
           </SortableContext>
         </DndContext>
       </div>
 
-      {/* Add More Songs button */}
-      {onAddSongs && (
-        <div className="px-4 pb-2">
-          <button
-            onClick={onAddSongs}
-            className="w-full bg-gray-dark hover:bg-gray-700 text-white py-2 rounded-lg text-sm font-medium transition-colors"
-          >
-            + Add More Songs
-          </button>
-        </div>
-      )}
-
       {/* Navigation buttons */}
-      <div className="flex gap-2 p-4 pt-2">
+      <div className="flex gap-2 px-4 py-3">
         <button
           onClick={() => onSongSelect(currentIndex - 1)}
           disabled={isLoading || currentIndex === 0}
-          className="flex-1 bg-gray-dark hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition-colors"
+          className="flex-1 min-h-11 bg-white/10 hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition-colors"
         >
           Previous
         </button>
         <button
           onClick={() => onSongSelect(currentIndex + 1)}
           disabled={isLoading || currentIndex >= queue.songs.length - 1}
-          className="flex-1 bg-gray-dark hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition-colors"
+          className="flex-1 min-h-11 bg-white/10 hover:bg-white/20 disabled:opacity-50 disabled:cursor-not-allowed text-white py-2 rounded-lg text-sm font-medium transition-colors"
         >
           Next
         </button>

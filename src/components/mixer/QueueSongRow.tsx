@@ -52,24 +52,24 @@ export default function QueueSongRow({
   const renderCacheBadge = () => {
     if (cacheStatus === 'cached') {
       return (
-        <span className="text-green-500 text-xs" title="Downloaded">
-          ✓
+        <span className="text-emerald-300 text-xs" title="Downloaded">
+          ✓ Downloaded
         </span>
       );
     }
 
     if (cacheStatus === 'downloading') {
       return (
-        <span className="text-blue-400 text-xs" title={`Downloading ${progress}%`}>
-          ⬇️ {progress}%
+        <span className="text-gray-light text-xs" title={`Downloading ${progress}%`}>
+          {progress}%
         </span>
       );
     }
 
     if (cacheStatus === 'error') {
       return (
-        <span className="text-red-500 text-xs" title="Download failed">
-          ✗
+        <span className="text-red-300 text-xs" title="Download failed">
+          Failed
         </span>
       );
     }
@@ -77,7 +77,7 @@ export default function QueueSongRow({
     // not-cached or undefined
     return (
       <span className="text-gray-light text-xs" title="Not downloaded">
-        ☁️ {song.total_size_mb.toFixed(1)}MB
+        Not downloaded · {song.total_size_mb.toFixed(1)} MB
       </span>
     );
   };
@@ -94,8 +94,8 @@ export default function QueueSongRow({
       {isEditMode && (
         <button
           onClick={onRemove}
-          className="flex-shrink-0 w-8 h-8 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors"
-          aria-label={`Remove ${song.song_name} from queue`}
+          className="flex-shrink-0 w-11 h-11 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors"
+          aria-label={`Remove ${song.song_name} from setlist`}
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -106,28 +106,18 @@ export default function QueueSongRow({
       <button
         onClick={isEditMode ? undefined : onClick}
         disabled={disabled && !isEditMode}
-        className={`flex-1 text-left p-3 rounded-lg transition-colors flex items-center gap-3 ${
-          isEditMode
-            ? 'bg-gray-dark/50 text-white cursor-default'
-            : isActive
-            ? 'bg-secondary text-primary font-semibold'
-            : 'bg-gray-dark/50 hover:bg-gray-dark text-white disabled:opacity-50 disabled:cursor-not-allowed'
+        aria-current={isActive ? 'true' : undefined}
+        className={`flex min-h-14 min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2 text-left disabled:opacity-50 ${
+          isActive && !isEditMode
+            ? 'bg-secondary/10 text-secondary ring-1 ring-inset ring-secondary/60'
+            : 'text-white hover:bg-white/5'
         }`}
       >
-        {/* Index number */}
-        <span
-          className={`text-sm font-mono w-5 flex-shrink-0 ${
-            isActive && !isEditMode ? 'text-primary' : 'text-gray-light'
-          }`}
-        >
-          {index + 1}.
+        <span className="text-sm tabular-nums">{index + 1}</span>
+        <span className="flex min-w-0 flex-col">
+          <span className="text-sm font-semibold [overflow-wrap:anywhere]">{song.song_name}</span>
+          {!isEditMode && renderCacheBadge()}
         </span>
-
-        {/* Song name */}
-        <span className="truncate text-sm flex-1">{song.song_name}</span>
-
-        {/* Cache status badge */}
-        {!isEditMode && <span className="flex-shrink-0">{renderCacheBadge()}</span>}
       </button>
     </div>
   );
